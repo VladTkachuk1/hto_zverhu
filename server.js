@@ -5,7 +5,8 @@
 //   /screen        великий екран, музика грає саме тут
 //   /host?key=…    ведучий; пароль задає змінна HOST_KEY
 //
-// Нова пісня: покладіть поруч із цим файлом «Виконавець - Назва.mp3».
+// Нова пісня: покладіть поруч із цим файлом мелодію «Виконавець - Назва.mp3»
+// і, якщо є, версію зі словами «Виконавець - Назва спів.mp3». Її вмикає кнопка «Дограти пісню».
 'use strict';
 const http = require('http'), fs = require('fs'), os = require('os'), path = require('path');
 const zlib = require('zlib'), crypto = require('crypto');
@@ -39,9 +40,11 @@ const isId = v => typeof v === 'string' && /^[a-z0-9]{4,40}$/.test(v);
 
 /* ---------- пісні ---------- */
 const TYPES = { '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav', '.flac': 'audio/flac' };
-let songs = [];
+const SPIV = /[ _-]*\(?(?:spiv|спів)\)?$/i;   // «porichka-spiv.mp3» це «porichka.mp3» зі словами
+let songs = [];                              // {file, full, size, type, id, a виконавець, t назва, v та сама пісня зі словами}
+const files = () => songs.flatMap(s => s.v ? [s, s.v] : [s]);
 function scan() {
-  const all = new Map(), order = Object.keys(NAMES);
+  const all = new Map(), order = Object.keys(NAMES), stem = f => f.replace(/\.\w+$/, '').toLowerCase();
   for (const dir of ['', 'music', 'songs', 'media']) {
     let list = []; try { list = fs.readdirSync(path.join(__dirname, dir), { withFileTypes: true }); } catch (e) { continue; }
     for (const x of list) {
@@ -52,6 +55,10 @@ function scan() {
       const name = str(NAMES[file.toLowerCase()] || file.replace(/\.\w+$/, '').replace(/_/g, ' '), 160), i = name.search(/ [-–—] /);
       all.set(file, { file, full, size, type, id: crypto.createHash('sha1').update(KEY + '|' + file + '|' + size).digest('hex').slice(0, 14), a: i < 0 ? '' : name.slice(0, i).trim(), t: i < 0 ? name : name.slice(i + 3).trim() });
     }
+  }
+  for (const [file, v] of [...all]) {
+    const base = file.replace(/\.\w+$/, ''); if (!SPIV.test(base)) continue;
+    const s = [...all.values()].find(x => x !== v && stem(x.file) === base.replace(SPIV, '').toLowerCase()); if (s) { s.v = v; all.delete(file); }
   }
   const pos = s => { const i = order.indexOf(s.file.toLowerCase()); return i < 0 ? 999 : i; };
   songs = [...all.values()].sort((x, y) => pos(x) - pos(y) || x.file.localeCompare(y.file, 'uk'));
@@ -68,13 +75,13 @@ const blank = () => ({
 });
 // cur.st: play  музика грає, кнопки активні      pause  ведучий спинив або пісня скінчилась
 //         snap  хтось натиснув, звіряємо, хто перший    ans  відповідає команда cur.by
-//         done  відповідь на екрані: бал у cur.won; якщо команда cur.fail помилилась, бал отримали суперники
+//         done  відповідь на екрані (cur.full: грає вже версія зі словами): бал у cur.won; якщо команда cur.fail помилилась, бал отримали суперники
 let S = blank(), hist = [], snap = null;
 const info = file => { const s = songs.find(x => x.file === file), o = S.songs[file] || {}; return { a: o.a !== undefined ? o.a : s ? s.a : '', t: o.t || (s ? s.t : file), from: o.from || 0 }; };
 const hush = l => { if (l.music) { l.heard += Math.max(0, Date.now() - l.at); l.music = false; } };
 const loud = l => { if (l.ended) { l.ended = false; l.heard = 0; l.rew++; } if (!l.music) { l.music = true; l.at = Date.now(); } };
 const free = l => { l.by = null; l.who = ''; l.vid = ''; l.fail = null; l.late = {}; };
-const open = l => { free(l); l.op++; l.st = 'play'; loud(l); };
+const open = l => { free(l); l.full = false; l.op++; l.st = 'play'; loud(l); };
 
 let saveT = null;
 function touch() { S.saved = Math.max(Date.now(), S.saved + 1); keep(); }
@@ -94,7 +101,7 @@ function clean(o) {
   if (['lobby', 'game', 'final'].includes(o.scene)) s.scene = o.scene;
   const l = o.cur;
   if (l && isId(l.id) && typeof l.file === 'string') {
-    const c = s.cur = { id: l.id, file: l.file.slice(0, 300), n: num(l.n, 1, 999), op: num(l.op, 0, 1e6), rew: num(l.rew, 0, 1e6), st: ['play', 'pause', 'ans', 'done'].includes(l.st) ? l.st : 'pause', by: side(l.by), who: str(l.who, 24), vid: isId(l.vid) ? l.vid : '', fail: side(l.fail), late: {}, music: !!l.music, heard: num(l.heard, 0, 36e5), took: num(l.took, 0, 36e5), at: Date.now(), ended: !!l.ended, won: side(l.won) };
+    const c = s.cur = { id: l.id, file: l.file.slice(0, 300), n: num(l.n, 1, 999), op: num(l.op, 0, 1e6), rew: num(l.rew, 0, 1e6), st: ['play', 'pause', 'ans', 'done'].includes(l.st) ? l.st : 'pause', by: side(l.by), who: str(l.who, 24), vid: isId(l.vid) ? l.vid : '', fail: side(l.fail), full: !!l.full, late: {}, music: !!l.music, heard: num(l.heard, 0, 36e5), took: num(l.took, 0, 36e5), at: Date.now(), ended: !!l.ended, won: side(l.won) };
     if (c.st === 'ans' && c.by === null) c.st = 'pause'; if (c.st === 'play') c.music = true; if (c.st === 'pause') c.music = false;
   }
   return s;
@@ -135,8 +142,13 @@ const ACT = {
     open(S.cur); S.scene = 'game'; return 'нова пісня';
   },
   stop() { const l = now(); hush(l); if (l.st === 'play') l.st = 'pause'; return ''; },
-  go() { const l = now(); if (l.st === 'pause') open(l); else if (l.st === 'ans' || l.st === 'done') loud(l); return ''; },
-  rew() { const l = now(); if (l.st === 'snap') return ''; hush(l); l.ended = true; if (l.st === 'play' || l.st === 'pause') open(l); else loud(l); return ''; },
+  go() {
+    const l = now(), s = songs.find(x => x.file === l.file);
+    if (l.st === 'pause') open(l);
+    else if (l.st === 'done' && s && s.v && !l.full) { hush(l); l.full = true; l.heard = 0; l.ended = false; loud(l); }   // дограти: від початку, зі словами
+    else if (l.st === 'ans' || l.st === 'done') loud(l);
+    return '';
+  },
   // Хтось підняв руку замість телефона
   buzz(j) { const l = now(), t = j.v === 1 || j.v === '1' ? 1 : 0; if (l.st !== 'play' && l.st !== 'pause') return ''; hush(l); free(l); l.st = 'ans'; l.by = t; l.t = 0; l.took = l.heard; return 'право відповіді'; },
   void() { const l = now(); if (l.st !== 'ans') return ''; open(l); return 'незарахована відповідь'; },
@@ -189,17 +201,17 @@ const VIEW = {
   screen(c) {
     const l = S.cur, n = crowd(), o = { r: 'screen', url: c.url, sc: S.scene, tm: S.teams.map((t, i) => ({ ...t, n: n[i] })) };
     // Спершу ті пісні, які ще попереду
-    o.list = songs.map(s => ({ id: s.id, r: s.file in S.res ? 1 : 0 })).sort((a, b) => a.r - b.r).map(s => s.id);
-    if (l) { const f = info(l.file), s = songs.find(x => x.file === l.file); o.cur = { id: l.id, n: l.n, st: l.st, by: l.by, who: l.who, fail: l.fail, won: l.won, music: l.music, rew: l.rew, heard: l.heard, took: l.took, from: f.from, song: s ? s.id : '' }; if (l.st === 'done') { o.cur.a = f.a; o.cur.t = f.t; } }
+    o.list = songs.map(s => ({ s, r: s.file in S.res ? 1 : 0 })).sort((a, b) => a.r - b.r).flatMap(({ s }) => s.v ? [s.id, s.v.id] : [s.id]);
+    if (l) { const f = info(l.file), s = songs.find(x => x.file === l.file); o.cur = { id: l.id, n: l.n, st: l.st, by: l.by, who: l.who, fail: l.fail, won: l.won, music: l.music, rew: l.rew, heard: l.heard, took: l.took, from: l.full ? 0 : f.from, song: s ? (l.full && s.v ? s.v.id : s.id) : '' }; if (l.st === 'done') { o.cur.a = f.a; o.cur.t = f.t; } }
     return o;
   },
   host(c) {
     const l = S.cur, h = hist[hist.length - 1], n = crowd(), id = l && songs.find(x => x.file === l.file);
     return {
       r: 'host', url: c.url, sc: S.scene, undo: h ? h.l : '', S, tm: S.teams.map((t, i) => ({ ...t, n: n[i] })),
-      songs: songs.map(s => ({ id: s.id, file: s.file, ...info(s.file), r: s.file in S.res ? S.res[s.file] : -1 })),
-      cur: l ? { ...l, vid: '', late: Object.keys(l.late || {}).length ? Math.min(...Object.values(l.late)) : 0, song: id ? id.id : '', ...info(l.file) } : null,
-      scr: [...screens.values()].map(x => ({ on: x.on, got: x.got, bad: x.bad })), all: songs.length
+      songs: songs.map(s => ({ id: s.id, v: s.v ? s.v.id : '', file: s.file, ...info(s.file), r: s.file in S.res ? S.res[s.file] : -1 })),
+      cur: l ? { ...l, vid: '', late: Object.keys(l.late || {}).length ? Math.min(...Object.values(l.late)) : 0, song: id ? id.id : '', v: !!(id && id.v), ...info(l.file) } : null,
+      scr: [...screens.values()].map(x => ({ on: x.on, got: x.got, bad: x.bad })), all: files().length
     };
   }
 };
@@ -294,7 +306,7 @@ async function route(req, res) {
   if (p === '/api/events') return events(req, res, u);
   if (p === '/api/state') { const c = who(req, u); if (!c) return json(res, { no: true }); note(c); res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(view(c, {})); }
   if (p === '/api/ping') { res.writeHead(204); return res.end(); }
-  if (p.startsWith('/a/')) { const s = songs.find(x => x.id === p.slice(3)); if (!s) { res.writeHead(404, { 'Cache-Control': 'no-store' }); return res.end(); } return audio(req, res, s); }
+  if (p.startsWith('/a/')) { const s = files().find(x => x.id === p.slice(3)); if (!s) { res.writeHead(404, { 'Cache-Control': 'no-store' }); return res.end(); } return audio(req, res, s); }
   if (p.startsWith('/f/') && FONTS[p.slice(3)]) { res.writeHead(200, { 'Content-Type': 'font/woff2', 'Cache-Control': 'public, max-age=604800' }); return res.end(FONTS[p.slice(3)]); }
   const role = p === '/' ? 'player' : p === '/screen' ? 'screen' : p === '/host' ? 'host' : '';
   if (!role) { res.writeHead(p === '/favicon.ico' ? 204 : 302, p === '/favicon.ico' ? {} : { Location: '/' }); return res.end(); }
@@ -651,7 +663,7 @@ function unlock() {
   vol = AC.createGain(); an = AC.createAnalyser(); an.fftSize = 4096; AC.createMediaElementSource(el).connect(vol); vol.connect(AC.destination);
   var low = AC.createBiquadFilter(); low.type = 'lowpass'; low.frequency.value = 380; low.Q.value = .5; vol.connect(low); low.connect(an); on = true;   // для картинки беремо лише низ і середину, тоді хвиля гладка
 }
-function mark() { try { sessionStorage.setItem('hz-pos', JSON.stringify({ id: song.id, rew: song.rew, t: el.currentTime })); } catch (e) {} }
+function mark() { try { sessionStorage.setItem('hz-pos', JSON.stringify({ id: song.id, rew: song.rew, src: song.src, t: el.currentTime })); } catch (e) {} }
 function halt() { // музика стихає за 15 мс, щоб не клацнуло в колонках
   if (!song.id || el.paused) return; vol.gain.cancelScheduledValues(0); vol.gain.setTargetAtTime(0, AC.currentTime, .004);
   clearTimeout(stopT); stopT = setTimeout(function () { el.pause(); mark(); }, 18);
@@ -664,11 +676,11 @@ function seek(t) { function f() { el.removeEventListener('loadedmetadata', f); t
 function music(o) {
   var c = o.cur, p; if (!on) return;
   if (!c) { halt(); if (song.id) { song.id = ''; clearTimeout(stopT); el.pause(); } return; }
-  if (song.id !== c.id || song.rew !== c.rew) {
-    var fresh = song.id !== c.id; song.id = c.id; song.rew = c.rew; bad = '';
+  if (song.id !== c.id || song.rew !== c.rew || song.src !== c.song) {   // нова пісня, спочатку або версія зі словами
+    var fresh = song.id !== c.id || song.src !== c.song; song.id = c.id; song.rew = c.rew; bad = '';
     if (fresh || el.error) { song.src = c.song; el.src = files[c.song] || '/a/' + c.song; }
     try { p = JSON.parse(sessionStorage.getItem('hz-pos')); } catch (e) {}
-    seek(p && p.id === c.id && p.rew === c.rew ? p.t : c.from + c.heard / 1000);   // після оновлення сторінки пісня продовжується з того самого місця
+    seek(p && p.id === c.id && p.rew === c.rew && p.src === c.song ? p.t : c.from + c.heard / 1000);   // після оновлення сторінки пісня продовжується з того самого місця
   }
   if (c.music) sing(); else halt();
 }
@@ -689,7 +701,7 @@ function report(x) { post('/api/screen', Object.assign({ sid: SID, on: on, got: 
 setInterval(report, 12000);
 function hello() {
   var need = !on; app.firstChild.className = need ? 'st lock' : 'st'; go.className = need ? (V && V.sc === 'game' ? 'need' : 'on') : ''; if (!V || !V.list) return;
-  goT.textContent = !all ? 'Поруч із server.js немає жодної пісні' : got < all ? 'Завантажуємо пісні: ' + got + ' з ' + all : 'Пісні завантажено: ' + all;
+  goT.textContent = !all ? 'Поруч із server.js немає жодної пісні' : got < all ? 'Завантажуємо музику: ' + got + ' з ' + all : 'Музику завантажено';
   goT.style.visibility = 'visible';
 }
 
@@ -822,7 +834,7 @@ function status(o) {
   else if (!on.length) w = 'На великому екрані не ввімкнено звук. Натисніть там «Увімкнути звук і весь екран»';
   else if (bad) w = esc(bad.bad);
   else if (on.length > 1) w = 'Музика грає одразу на ' + on.length + ' екранах. Закрийте зайвий';
-  return w ? '<p class="warn" data-k="st" role="status">' + w + '</p>' : '<p class="ok" data-k="st" role="status">' + (g < o.all ? 'Екран завантажує пісні: ' + g + ' з ' + o.all + '. Грати вже можна' : 'Екран готовий, звук увімкнено') + '</p>';
+  return w ? '<p class="warn" data-k="st" role="status">' + w + '</p>' : '<p class="ok" data-k="st" role="status">' + (g < o.all ? 'Екран завантажує музику: ' + g + ' з ' + o.all + '. Грати вже можна' : 'Екран готовий, звук увімкнено') + '</p>';
 }
 function row(s, i) {
   var o = ui.open === s.id, d = ' data-id="' + s.id + '"', now = V.cur && V.cur.song === s.id;
@@ -830,14 +842,14 @@ function row(s, i) {
     (now && V.cur.st !== 'done' ? '<em>зараз</em>' : s.r === 0 || s.r === 1 ? '<em class="g" style="' + tc(s.r) + '">' + nm(s.r) + '</em>' : s.r === 2 ? '<em>ніхто</em>' : '<em class="v"></em>') + '</button>' + (o ?
     '<div class="ed">' + (ready(V) ? B('play', s.r >= 0 ? 'Увімкнути ще раз' : 'Увімкнути цю пісню', { id: s.id, c: 'go' }) : ask('np' + s.id, 'play', 'Увімкнути цю пісню', { id: s.id, c: 'go' })) +
     '<label>Назва<input data-f="t"' + d + ' value="' + esc(s.t) + '" maxlength="80"></label><label>Виконавець<input data-f="art"' + d + ' value="' + esc(s.a) + '" maxlength="80"></label>' +
-    '<p>Послухати тут, у себе. Якщо початок занадто легкий чи нудний, перемотайте й натисніть «Грати звідси»</p><audio data-own data-k="au' + s.id + '" controls preload="none" src="/a/' + s.id + '"></audio><div class="bt">' + B('from', 'Грати звідси', { id: s.id }) + (s.from ? B('zero', 'Грати з початку', { id: s.id }) : '') + '</div></div>' : '') + '</li>';
+    '<p>Послухати тут, у себе. Якщо початок занадто легкий чи нудний, перемотайте й натисніть «Грати звідси»</p><audio data-own data-k="au' + s.id + '" controls preload="none" src="/a/' + s.id + '"></audio><div class="bt">' + B('from', 'Грати звідси', { id: s.id }) + (s.from ? B('zero', 'Грати з початку', { id: s.id }) : '') + '</div>' + (s.v ? '<p>Версія зі словами. Її вмикає «Дограти пісню» після відповіді</p><audio data-own data-k="av' + s.id + '" controls preload="none" src="/a/' + s.v + '"></audio>' : '') + '</div>' : '') + '</li>';
 }
 function linkBox(u, t) { return '<div class="lk">' + QR(u) + '<div><p>' + t + '</p><p class="url">' + esc(bare(u)) + '</p>' + B('copy', navigator.share && matchMedia('(pointer:coarse)').matches ? 'Надіслати' : 'Копіювати', { v: u }) + '</div></div>'; }
 function setup(o) {
   return '<section data-k="set"><h2>Назви команд</h2><div class="tn">' + o.tm.map(function (t, i) { return '<input data-f="team" data-id="' + i + '" value="' + esc(t.name) + '" maxlength="24" style="' + tc(i) + '" aria-label="Назва команди ' + (i + 1) + '">'; }).join('') + '</div>' +
     '<h2>Посилання</h2>' + linkBox(o.url, 'Для гравців. Цей код є й на великому екрані') + '<div class="ln"><p>Великий екран<br><span class="url">' + esc(bare(o.url)) + '/screen</span></p><a class="btn" href="/screen" target="_blank" rel="noopener">Відкрити</a></div>' +
     '<h2>Почати спочатку</h2><p class="hint">Рахунок стане 0 : 0, усі пісні знову будуть незіграними. Назви команд і правки в піснях залишаться.</p><div class="bt">' + ask('reset', 'reset', 'Обнулити гру') + '</div>' +
-    '<h2>Нова пісня</h2><p class="hint">Додайте в репозиторій на GitHub файл з назвою «Виконавець - Назва.mp3». За хвилину-дві вона з’явиться у списку сама.</p></section>';
+    '<h2>Нова пісня</h2><p class="hint">Додайте в репозиторій на GitHub мелодію «Виконавець - Назва.mp3». Якщо є версія зі словами, додайте і її: «Виконавець - Назва спів.mp3». За хвилину-дві пісня з’явиться у списку сама.</p></section>';
 }
 // Панель унизу: що відбувається і головна кнопка
 function dock(o) {
@@ -850,7 +862,7 @@ function dock(o) {
   else if (c.st === 'pause') h = '<p class="hint">' + (c.ended ? 'Пісня скінчилась, ніхто не натиснув' : 'Музика стоїть, кнопки вимкнені') + '</p>' + ttl + '<div class="two">' + B('go', c.ended ? 'Ще раз з початку' : 'Грати далі', { c: 'go' }) + ask('show', 'show', 'Показати відповідь') + '</div>' + hands;
   else if (c.st === 'ans') h = '<p class="who" style="' + tc(c.by) + '">' + (c.who ? esc(c.who) + ', ' + nm(c.by) : 'Право відповіді: ' + nm(c.by)) + '</p>' + (c.late ? '<p class="hint">Наступне натискання було на ' + (c.late / 1000).toFixed(2).replace('.', ',') + ' с пізніше</p>' : '') + ttl +
     '<div class="two">' + B('yes', 'Правильно<small>+1 ' + nm(c.by) + '</small>', { c: 'yes' }) + B('no', 'Неправильно<small>' + '+1 ' + nm(1 - c.by) + '</small>', { c: 'no' }) + '</div><div class="two">' + (c.music ? B('stop', 'Спинити музику', { c: 'sm' }) : B('go', 'Дати послухати ще', { c: 'sm' })) + B('void', 'Не рахувати, грати далі', { c: 'sm' }) + '</div>';
-  else h = '<p class="hint">' + (c.won === null ? 'Відповідь на екрані, балів нема' : (c.fail !== null ? 'Помилка. ' : '') + 'Бал: ' + nm(c.won) + '. Відповідь на екрані') + '</p>' + ttl + (n ? start(n, 'go wide') : end) + '<div class="bt">' + (c.music ? B('stop', 'Спинити музику', { c: 'sm' }) : B('go', c.ended ? 'Увімкнути ще раз' : 'Дограти пісню', { c: 'sm' })) + '</div>' + chips;
+  else h = '<p class="hint">' + (c.won === null ? 'Відповідь на екрані, балів нема' : (c.fail !== null ? 'Помилка. ' : '') + 'Бал: ' + nm(c.won) + '. Відповідь на екрані') + '</p>' + ttl + (c.music ? B('stop', 'Спинити музику', { c: 'wide' }) : B('go', c.ended ? 'Увімкнути ще раз' : 'Дограти пісню' + (c.v ? '<small>зі словами</small>' : ''), { c: 'wide' })) + (n ? start(n, 'go wide') : end) + chips;
   return h;
 }
 
@@ -931,5 +943,5 @@ for (const role in JS) {
 
 server.listen(PORT, () => {
   const old = process.env.HOST_KEY ? '' : '   (пароль випадковий; щоб він не змінювався, задайте змінну HOST_KEY)';
-  console.log('\nПісень:         ' + songs.length + (songs.length ? '' : '   (покладіть mp3 поруч із server.js)') + '\nГравці:         ' + HOME + '\nВеликий екран:  ' + HOME + '/screen\nВедучий:        ' + HOME + '/host?key=' + encodeURIComponent(KEY) + old + '\n');
+  console.log('\nПісень:         ' + songs.length + ', зі словами ' + songs.filter(s => s.v).length + (songs.length ? '' : '   (покладіть mp3 поруч із server.js)') + '\nГравці:         ' + HOME + '\nВеликий екран:  ' + HOME + '/screen\nВедучий:        ' + HOME + '/host?key=' + encodeURIComponent(KEY) + old + '\n');
 });
